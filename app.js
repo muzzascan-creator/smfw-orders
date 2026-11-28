@@ -1018,20 +1018,26 @@ function useFav(id) {
   if (draftLines().length && !confirm(`Replace the quantities you’ve entered with your favourite “${f.name}”?`)) return render();
   fillDraft(f.product_group, f.lines || [], `“${f.name}”`);
 }
+// Staff can save one too, from an order they enter or open: it is kept for that customer, who sees it on their own order form.
 async function saveFav() {
-  const d = draft, lines = favLines(d);
+  const d = draft, lines = favLines(d), admin = isAdmin();
   if (!lines.length) return toast('Enter some quantities first.');
-  const fs = favsFor(d.customer_id);
-  const day = d.required_date ? new Date(d.required_date + 'T00:00:00').toLocaleDateString('en-AU', { weekday: 'long' }) + ' order' : 'My usual order';
-  const name = (prompt('Name this favourite, for example “Monday order”:', day) || '').trim().slice(0, 60);
+  const cust = custOf(d.customer_id);
+  if (!cust) return toast('Choose the customer first. The favourite is saved for them.');
+  // Staff don't keep every customer's favourites loaded, so fetch this customer's to spot a name already used.
+  let fs = favsFor(d.customer_id);
+  if (admin) { const { data, error } = await sb.from('favourites').select('id,name').eq('customer_id', d.customer_id); if (error) return toast(friendly(error)); fs = data || []; }
+  const day = d.required_date ? new Date(d.required_date + 'T00:00:00').toLocaleDateString('en-AU', { weekday: 'long' }) + ' order' : admin ? 'Usual order' : 'My usual order';
+  const name = (prompt(admin ? `Name this favourite for ${cust.name}, for example “Monday order”:` : 'Name this favourite, for example “Monday order”:', day) || '').trim().slice(0, 60);
   if (!name) return;
   const same = fs.find(f => f.name.toLowerCase() === name.toLowerCase());
-  if (same && !confirm(`You already have a favourite called “${same.name}”. Replace it with this order?`)) return;
+  if (same && !confirm(admin ? `${cust.name} already has a favourite called “${same.name}”. Replace it with this order?` : `You already have a favourite called “${same.name}”. Replace it with this order?`)) return;
   const row = { customer_id: d.customer_id, name: same?.name || name, product_group: draftGroup(d), lines, updated_at: new Date().toISOString() };
   const { error } = await sb.from('favourites').upsert(row, { onConflict: 'customer_id,name' });
   if (error) return toast(friendly(error));
-  await loadFavs(); render();
-  toast(`Saved as your favourite “${row.name}”`, true);
+  if (!admin) await loadFavs();
+  render();
+  toast(admin ? `Saved as a favourite for ${cust.name}: “${row.name}”. They can start an order from it.` : `Saved as your favourite “${row.name}”`, true);
 }
 // Start a new order with the same products and quantities as the one being viewed.
 function repeatOrder() {
@@ -1137,7 +1143,8 @@ function summaryHtml() {
   } else if (d.status === 'draft') btns = `<button onclick="cancelOrder()">Cancel</button><button onclick="saveOrder('draft')">Save draft</button><button class="primary" onclick="saveOrder('submitted')">Send order</button>`;
   else btns = `<button class="primary" onclick="draft=null;go('mine',false)">Close</button>`;
   const del = d.id && (admin || d.status === 'draft') ? `<div class="row" style="margin-top:8px"><button class="danger" onclick="deleteOrder(this)">Delete order</button></div>` : '';
-  const favRow = admin ? '' : `<div class="row favrow">${lines.length ? `<button onclick="saveFav()">☆ Save as favourite</button>` : ''}${d.status !== 'draft' && lines.length ? `<button onclick="repeatOrder()">↻ Repeat this order</button>` : ''}</div>`;
+  // Staff: only once a customer is chosen (not on Conventional orders for No customer).
+  const favRow = admin ? `<div class="row favrow">${lines.length && custOf(d.customer_id) ? `<button onclick="saveFav()">☆ Save as favourite</button>` : ''}</div>` : `<div class="row favrow">${lines.length ? `<button onclick="saveFav()">☆ Save as favourite</button>` : ''}${d.status !== 'draft' && lines.length ? `<button onclick="repeatOrder()">↻ Repeat this order</button>` : ''}</div>`;
   return `<h2>Order summary</h2>
     <p class="muted" style="margin:4px 0 0">${esc(custOf(d.customer_id)?.name || (needsCustomer(d) ? 'No customer chosen' : 'Conventional order'))}${d.required_date ? ' · needed ' + esc(fmtDate(d.required_date)) : ''}</p>
     ${lines.length ? body + `<p style="margin:12px 0 0"><b>${got.length}</b> line${got.length === 1 ? '' : 's'} · <b>${total}</b> in total${nd ? ` · <span class="ndtxt">${nd} not delivered</span>` : ''}</p>` : '<p class="muted">No quantities entered yet.</p>'}
