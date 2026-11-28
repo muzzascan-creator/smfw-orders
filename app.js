@@ -982,9 +982,12 @@ function cancelOrder() {
 // ---------- favourite orders (migrations/029) ----------
 // A customer saves an order's products and quantities under a name and starts a new order from it later.
 // Favourites belong to the business, so every login for it sees them. The delivery date is never saved.
-async function loadFavs() {
-  const { data, error } = await sb.from('favourites').select('*').order('name');
-  if (!error) S.favs = data || [];
+// Staff load only the favourites of the customer chosen on the order (S.favsCust), not every customer's.
+async function loadFavs(cid) {
+  let q = sb.from('favourites').select('*').order('name');
+  if (isAdmin()) { S.favsCust = cid; if (!cid) { S.favs = []; return; } q = q.eq('customer_id', cid); }
+  const { data, error } = await q;
+  if (!error && (!isAdmin() || S.favsCust === cid)) S.favs = data || [];
 }
 const favsFor = cid => (S.favs || []).filter(f => f.customer_id === cid && custAllows(custOf(cid), f.product_group));
 const draftGroup = d => custGroup(custOf(d.customer_id)) === 'Both' ? (d.group || 'Organic') : custGroup(custOf(d.customer_id));
@@ -995,11 +998,13 @@ function favLines(d) {
   return ls.filter(l => l.pack_id && l.qty > 0).map(l => ({ pack_id: l.pack_id, qty: l.qty, name: `${l.product_name} (${l.pack_name})` }));
 }
 function favPicker(d) {
+  // Staff: fetch the chosen customer's favourites the first time the form shows them, then draw again.
+  if (isAdmin() && d.customer_id && S.favsCust !== d.customer_id) { loadFavs(d.customer_id).then(() => view === 'entry' && draft === d && render()); return ''; }
   const fs = favsFor(d.customer_id);
   if (d.status !== 'draft' || !fs.length) return '';
   const both = custGroup(custOf(d.customer_id)) === 'Both';
   // A login that orders for several businesses sees only the favourites of the one chosen under Ordering for.
-  return `<div class="favpick"><label class="f">Start from a favourite${S.customers.length > 1 ? ` for ${esc(custOf(d.customer_id)?.name || '')}` : ''}<select onchange="useFav(this.value)"><option value="">Choose a favourite…</option>${fs.map(f => `<option value="${f.id}">★ ${esc(f.name)}${both ? ` (${f.product_group})` : ''}</option>`).join('')}</select></label>
+  return `<div class="favpick"${isAdmin() ? ' style="grid-column:1/-1"' : ''}><label class="f">Start from a favourite${S.customers.length > 1 ? ` for ${esc(custOf(d.customer_id)?.name || '')}` : ''}<select onchange="useFav(this.value)"><option value="">Choose a favourite…</option>${fs.map(f => `<option value="${f.id}">★ ${esc(f.name)}${both ? ` (${f.product_group})` : ''}</option>`).join('')}</select></label>
     <button class="link" onclick="manageFavs()">Manage favourites</button></div>`;
 }
 // Fill the order form from saved lines. Anything no longer available is left out, and the customer is told.
@@ -1015,7 +1020,7 @@ function fillDraft(g, lines, label) {
 }
 function useFav(id) {
   const f = (S.favs || []).find(x => x.id === id); if (!f) return;
-  if (draftLines().length && !confirm(`Replace the quantities you’ve entered with your favourite “${f.name}”?`)) return render();
+  if (draftLines().length && !confirm(isAdmin() ? `Replace the quantities entered with the favourite “${f.name}”?` : `Replace the quantities you’ve entered with your favourite “${f.name}”?`)) return render();
   fillDraft(f.product_group, f.lines || [], `“${f.name}”`);
 }
 // Staff can save one too, from an order they enter or open: it is kept for that customer, who sees it on their own order form.
@@ -1024,9 +1029,8 @@ async function saveFav() {
   if (!lines.length) return toast('Enter some quantities first.');
   const cust = custOf(d.customer_id);
   if (!cust) return toast('Choose the customer first. The favourite is saved for them.');
-  // Staff don't keep every customer's favourites loaded, so fetch this customer's to spot a name already used.
-  let fs = favsFor(d.customer_id);
-  if (admin) { const { data, error } = await sb.from('favourites').select('id,name').eq('customer_id', d.customer_id); if (error) return toast(friendly(error)); fs = data || []; }
+  if (admin) await loadFavs(d.customer_id); // pick up any saved since the form was opened, to spot a name already used
+  const fs = favsFor(d.customer_id);
   const day = d.required_date ? new Date(d.required_date + 'T00:00:00').toLocaleDateString('en-AU', { weekday: 'long' }) + ' order' : admin ? 'Usual order' : 'My usual order';
   const name = (prompt(admin ? `Name this favourite for ${cust.name}, for example “Monday order”:` : 'Name this favourite, for example “Monday order”:', day) || '').trim().slice(0, 60);
   if (!name) return;
@@ -1035,8 +1039,7 @@ async function saveFav() {
   const row = { customer_id: d.customer_id, name: same?.name || name, product_group: draftGroup(d), lines, updated_at: new Date().toISOString() };
   const { error } = await sb.from('favourites').upsert(row, { onConflict: 'customer_id,name' });
   if (error) return toast(friendly(error));
-  if (!admin) await loadFavs();
-  render();
+  await loadFavs(d.customer_id); render();
   toast(admin ? `Saved as a favourite for ${cust.name}: “${row.name}”. They can start an order from it.` : `Saved as your favourite “${row.name}”`, true);
 }
 // Start a new order with the same products and quantities as the one being viewed.
@@ -1047,12 +1050,12 @@ function repeatOrder() {
 }
 function manageFavs() {
   const fs = favsFor(draft.customer_id);
-  openDialog('Your favourites', `<p class="sub" style="margin:0">Tick any you no longer need, then press Save to delete them.</p>
+  openDialog(isAdmin() ? `Favourites for ${custOf(draft.customer_id)?.name || ''}` : 'Your favourites', `<p class="sub" style="margin:0">Tick any you no longer need, then press Save to delete them.</p>
     <div class="grid" style="gap:6px">${fs.map(f => `<label class="chk"><input type="checkbox" name="del" value="${f.id}"> ★ ${esc(f.name)} <span class="muted">· ${(f.lines || []).length} line${(f.lines || []).length === 1 ? '' : 's'}</span></label>`).join('')}</div>`,
     async f => {
       const ids = f.getAll('del'); if (!ids.length) return true;
       if (!(await run(sb.from('favourites').delete().in('id', ids)))) return false;
-      await loadFavs(); toast(`${ids.length} favourite${ids.length > 1 ? 's' : ''} deleted`, true); return true;
+      await loadFavs(draft.customer_id); toast(`${ids.length} favourite${ids.length > 1 ? 's' : ''} deleted`, true); return true;
     });
 }
 function canEditDraft() {
@@ -1096,7 +1099,7 @@ function viewEntry() {
     <div class="entry"><div>
       ${admin ? `<div class="grpswitch" role="radiogroup" aria-label="Order type">${GROUPS.map(g => `<button type="button" role="radio" aria-checked="${(d.group || 'Organic') === g}" class="${(d.group || 'Organic') === g ? 'on' : ''}" ${dis} onclick="setGroup('${g}')">${g} order</button>`).join('')}</div>` : ''}
       <div class="card grid g2">
-        ${admin ? '' : '<div class="grid datecol">'}${custField}${locField}${admin ? '' : favPicker(d) + '</div><div class="grid datecol">'}
+        ${admin ? '' : '<div class="grid datecol">'}${custField}${locField}${admin ? favPicker(d) : favPicker(d) + '</div><div class="grid datecol">'}
         ${admin ? `<label class="f">Today’s date<input type="date" id="e-date" disabled title="Set automatically" value="${esc(d.status === 'draft' ? today() : d.order_date)}"></label>` : `<div class="f datebox"><span class="dl">Today’s date</span><span class="dv">${esc(fmtDate(d.status === 'draft' ? today() : d.order_date))}</span>`}
         ${admin ? '<div class="f">' : ''}<label for="e-req">Day / date required</label><div class="reqrow"><input type="date" id="e-req" ${dis} min="${d.status === 'draft' ? earliestReq(d.group || 'Organic', custOf(d.customer_id)) : d.saved_req && d.saved_req < firstReq() ? d.saved_req : firstReq()}" max="${latestReq()}" value="${esc(d.required_date)}">${spoBox(d, dis)}</div>${!admin && d.status === 'draft' && custHint(d.group || 'Organic', custOf(d.customer_id)) ? `<span class="muted" style="font-size:12px;font-weight:400">${custHint(d.group || 'Organic', custOf(d.customer_id))}</span>` : ''}</div>${admin ? '' : '</div>'}
         ${admin && d.customer_notes ? `<div class="f custnote-view" style="grid-column:1/-1"><span>Buyer’s Special Requirements <span class="muted" style="font-size:12px;font-weight:400">From the customer. Not printed on the supplier order form.</span></span><div class="notebox">${esc(d.customer_notes)}</div></div>` : ''}
@@ -1178,7 +1181,7 @@ function wireEntry() {
   const sync = () => { $('#summary').innerHTML = summaryHtml(); };
   $('#e-cust')?.addEventListener('change', e => {
     draft.customer_id = e.target.value; $('#e-phone').value = custOf(draft.customer_id)?.phone || ''; sync();
-    if (isAdmin() && draft.group === 'Conventional') render(); // Vegetables & Drinks shows only for real customers
+    if (isAdmin()) render(); // the customer's favourites; on Conventional, Vegetables & Drinks shows only for real customers
   });
   $('#e-req')?.addEventListener('change', e => { draft.required_date = e.target.value; sync(); });
   $('#e-req')?.addEventListener('blur', e => { if (fixReqYear(e.target, draft.saved_req)) { draft.required_date = e.target.value; sync(); } });
