@@ -142,6 +142,8 @@ function friendly(err) {
   if (err.code === '42501' || /row-level security/i.test(m)) return 'You don’t have permission to do that.';
   return m;
 }
+// Migration 044 refuses an order identical to one the same login sent a few seconds earlier.
+const isDuplicateOrder = err => /^Duplicate order:/.test(err?.message || '');
 async function run(promise, okMsg) { const { data, error } = await promise; if (error) { toast(friendly(error)); return null; } if (okMsg) toast(okMsg, true); return data ?? true; }
 
 // ---------- data ----------
@@ -1221,10 +1223,20 @@ function wireEntry() {
   }));
   $('#e-find')?.addEventListener('input', e => { const q = e.target.value.trim().toLowerCase(); document.querySelectorAll('.sec tbody tr').forEach(tr => tr.hidden = !!q && !tr.textContent.toLowerCase().includes(q)); });
 }
-let saving = false;
+// One save at a time. A second tap on Send order / Transmit Order (or Save) while the first is still on its way is
+// ignored, and those buttons are greyed out until it finishes, so a double tap can't create the same order twice.
+// The database refuses an identical order a few seconds apart as well (migration 044), for older copies of the app.
+let saving = false, savingBtns = [];
 async function saveOrder(status) {
-  if (!(await stillMyDevice())) return;
   if (saving) return;
+  saving = true;
+  savingBtns = [...document.querySelectorAll('button[onclick*="saveOrder"], button[onclick*="spSave"]')].filter(b => !b.disabled);
+  savingBtns.forEach(b => b.disabled = true);
+  try { await saveOrderNow(status); }
+  finally { saving = false; savingBtns.forEach(b => b.disabled = false); savingBtns = []; }
+}
+async function saveOrderNow(status) {
+  if (!(await stillMyDevice())) return;
   const lines = draftLines();
   if (draft.required_date && reqYearProblem(draft.required_date, draft.saved_req)) return toast(reqYearProblem(draft.required_date, draft.saved_req));
   if (status !== 'draft') {
@@ -1242,12 +1254,18 @@ async function saveOrder(status) {
   if (hasCustNotes && (!isAdmin() && !isSpeed() || draft.speed)) row.customer_notes = (draft.customer_notes || '').trim().slice(0, CUST_NOTES_MAX) || null; // buyers' Special Requirements: never on the supplier form
   if (draft.speed && status === 'complete' && !draft.id) row.direct = true; // Speed Screen orders go straight to the Received tab
   if (draft.direct) row.csv_at = null; // back on the Received tab until its CSV is created again (same file name)
-  saving = true;
   // An existing order only saves if no one else (another PC, a Receiver) has changed it since it was opened.
   let q = draft.id ? sb.from('orders').update(row).eq('id', draft.id) : null;
   if (q && draft.updated_at) q = q.eq('updated_at', draft.updated_at);
   const { data, error } = await (q ? q.select().maybeSingle() : sb.from('orders').insert({ ...row, source: isAdmin() || isSpeed() ? 'admin' : 'customer' }).select().single());
-  saving = false;
+  if (error && isDuplicateOrder(error)) {
+    // The same order already reached SMFW a moment ago (a double tap, or a retry after a slow connection): treat this
+    // tap as done rather than as a failure, and show the order that was kept.
+    toast(error.message.replace(/^Duplicate order:\s*/, ''), true);
+    await reloadOrders();
+    draft = null; go(isAdmin() ? 'orders' : 'mine', false);
+    return;
+  }
   if (error) return toast(friendly(error));
   if (!data) {
     const { data: now } = await sb.from('orders').select('id,updated_at').eq('id', draft.id).maybeSingle();
@@ -1466,6 +1484,7 @@ function spKey(k) {
 }
 function spClear() { spReset(); render(); }
 async function spSave(status) {
+  if (saving) return; // a second tap while the first is saving
   draft = { ...blankOrder(), group: 'Conventional', customer_id: sp.cust === SP_NONE ? '' : sp.cust, required_date: sp.req, special_order: sp.spo, customer_notes: sp.notes, qty: { ...sp.qty }, speed: true };
   await saveOrder(status);
   if (draft) { draft = null; return; } // not saved: saveOrder said why, and the Speed Screen order is kept
