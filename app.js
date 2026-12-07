@@ -1223,6 +1223,19 @@ function wireEntry() {
   }));
   $('#e-find')?.addEventListener('input', e => { const q = e.target.value.trim().toLowerCase(); document.querySelectorAll('.sec tbody tr').forEach(tr => tr.hidden = !!q && !tr.textContent.toLowerCase().includes(q)); });
 }
+// A customer sending an order identical to one already sent for the same customer and day (e.g. unsure the first
+// went through) is asked before a second copy is created. Checked against the database, so an order sent from
+// another device counts too. Double taps a few seconds apart are refused outright (saveOrder below, migration 044).
+const lineKey = ls => ls.filter(l => +l.qty > 0).map(l => `${l.pack_id}:${+l.qty}`).sort().join('|');
+async function okToResend(lines) {
+  if (!draft.customer_id || !draft.required_date) return true;
+  let q = sb.from('orders').select('id,number,lines').eq('customer_id', draft.customer_id).eq('required_date', draft.required_date).neq('status', 'draft');
+  if (draft.id) q = q.neq('id', draft.id);
+  const { data, error } = await q;
+  if (error || !data) return true; // can't check: don't stop the order
+  const key = lineKey(lines), same = data.filter(o => lineKey(o.lines || []) === key).sort((a, b) => b.number - a.number)[0];
+  return !same || confirm(`You already sent this order as ${orderNo(same.number)} for ${fmtDate(draft.required_date)}, with the same products and quantities.\n\nSend it again as a second order?`);
+}
 // One save at a time. A second tap on Send order / Transmit Order (or Save) while the first is still on its way is
 // ignored, and those buttons are greyed out until it finishes, so a double tap can't create the same order twice.
 // The database refuses an identical order a few seconds apart as well (migration 044), for older copies of the app.
@@ -1247,6 +1260,7 @@ async function saveOrderNow(status) {
     const first = draft.speed ? today() : earliestReq(draft.group || 'Organic', custOf(draft.customer_id)); // Speed Screen orders may be for today
     if (draft.status === 'draft' && draft.required_date < first) return toast(`The date required must be ${first === sydNow().date ? 'today' : 'tomorrow'} (${fmtDate(first)}) or later.`);
     if (!isAdmin() && !isSpeed() && draft.status === 'draft' && draft.required_date) { const why = orderProblem(draft.group || 'Organic', draft.required_date, custOf(draft.customer_id)); if (why) return toast(why); }
+    if (!isAdmin() && !isSpeed() && !(await okToResend(lines))) return;
   } else if (needsCustomer(draft) && !draft.customer_id) return toast('Choose a customer first.');
   // Today's date is fixed: an order is dated the day it's saved, and keeps that date once it's sent.
   const row = { customer_id: draft.customer_id || null, order_date: draft.status === 'draft' ? today() : draft.order_date || today(), required_date: draft.required_date || null, special: draft.special || null, status, lines };
