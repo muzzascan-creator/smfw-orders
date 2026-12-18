@@ -1738,13 +1738,15 @@ function showPromo(p, preview) {
 }
 function previewPromoPic(id) { const p = S.promoPics.find(x => x.id === id); if (p) showPromo(p, true); }
 // On opening the app: the newest running promo for this login's customers, if it hasn't been shown today on this device.
+// TESTING: true shows the promo every time the app is opened or signed in to. Set back to false for once a day.
+const PROMO_EVERY_OPEN = true;
 async function showPromoIfDue() {
   const { data, error } = await sb.from('promo_pictures').select('*').order('starts_on', { ascending: false }).order('created_at', { ascending: false });
   if (error || !data?.length || $('#dlg').open || view !== homeView()) return;
   const p = data.find(x => promoRunning(x) && promoFits(x, S.customers));
   if (!p) return;
   const key = 'promoSeen:' + p.id;
-  try { if (localStorage.getItem(key) === today()) return; localStorage.setItem(key, today()); } catch (e) {}
+  if (!PROMO_EVERY_OPEN) try { if (localStorage.getItem(key) === today()) return; localStorage.setItem(key, today()); } catch (e) {}
   showPromo(p, false);
 }
 function hSample(tpl) {
