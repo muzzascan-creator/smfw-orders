@@ -554,12 +554,21 @@ function viewRecv() {
 let receipt = null;
 function openReceipt(id) {
   const o = S.orders.find(x => x.id === id); if (!o) return;
-  receipt = { id, lines: (o.lines || []).map(l => ({ ...l, ordered: l.ordered_qty ?? l.qty, qty: l.qty, undelivered: !!l.undelivered, received: !!l.received && !l.undelivered, batch: l.batch_code || '' })) };
+  receipt = { id, lines: (o.lines || []).map(l => ({ ...l, ordered: l.ordered_qty ?? l.qty, qty: l.qty, undelivered: !!l.undelivered, received: !!l.received && !l.undelivered, batch: l.batch_code || '', temp: l.temperature != null ? String(l.temperature) : '' })) };
   go('recvorder', false);
 }
-// Conventional orders for No customer need a batch code on each Batch Code product that arrived.
+// Conventional orders for No customer need a batch code and a temperature check on each Batch Code product that arrived.
 const needsBatch = o => !!o && !o.customer_id && (o.lines || []).length > 0 && orderGroup(o) === 'Conventional';
 const batchLine = (o, l) => needsBatch(o) && !!packOf(l.pack_id)?.k?.batch_code;
+// Temperatures are whole or one-decimal degrees C; a comma is taken as the decimal point. Below zero for frozen stock.
+const tempText = v => String(v ?? '').trim().replace(',', '.').replace(/[−–]/g, '-');
+const tempOk = v => /^-?\d{1,3}(\.\d)?$/.test(tempText(v));
+const fmtTemp = t => t == null || t === '' ? '' : `${t}°C`;
+// Temperature check box under the batch code. The ± button flips the sign, since phone number pads have no minus key.
+function recvTemp(l, i) {
+  const on = l.received && !l.undelivered, bad = on && !tempOk(l.temp);
+  return `<label class="rbatch rtemp${bad ? ' need' : ''}"><span>Temperature</span><span class="rtempin"><button type="button" class="ghost rsign" data-ts="${i}" ${on ? '' : 'disabled'} aria-label="Switch between above and below zero">±</button><input data-tc="${i}" inputmode="decimal" enterkeyhint="done" value="${esc(l.temp)}" ${on ? '' : 'disabled'} placeholder="${on ? 'Required' : 'Tick Received first'}" autocomplete="off" aria-label="${esc(l.product_name)} temperature in degrees C"><b>°C</b></span></label>`;
+}
 function viewRecvOrder() {
   const o = S.orders.find(x => x.id === receipt?.id); if (!o) { view = 'recv'; return viewRecv(); }
   const c = custOf(o.customer_id), sup = l => S.suppliers.find(s => s.id === prodOf(l.product_id)?.supplier_id)?.name || 'Other';
@@ -568,7 +577,7 @@ function viewRecvOrder() {
   return `<div class="row spread recvhead"><div><h1>Order ${esc(orderNo(o.number))}</h1><div class="recvcust">${c ? esc(c.name) : '<span class="muted">No customer</span>'}</div><p class="sub">${o.required_date ? 'Needed ' + esc(fmtDate(o.required_date)) + '. ' : ''}Tick Received for each line that arrived, changing the quantity if a different amount came, or tick Not delivered.</p></div>
       <div class="row"><button onclick="receipt=null;go('recv',false)">Back</button><button class="primary" onclick="saveReceipt(this)">Save</button></div></div>
     <div class="recvscroll">${Object.entries(bySup).map(([sn, ls]) => `<h2 class="recvsup">${esc(sn)}</h2><div class="recvtbl"><table><thead><tr><th>Product</th><th>Pack</th><th class="num">Ordered</th><th class="rqh">Qty received</th><th class="pick">Received</th><th class="pick">Not delivered</th></tr></thead><tbody>
-      ${ls.map(([l, i]) => `<tr${l.undelivered ? ' class="nd"' : ''}><td class="rprod">${esc(l.product_name)}${batchLine(o, l) && !l.undelivered ? `<label class="rbatch${l.received && !l.undelivered && !l.batch.trim() ? ' need' : ''}"><span>Batch code</span><input data-bc="${i}" inputmode="numeric" enterkeyhint="done" value="${esc(l.batch)}" ${l.received && !l.undelivered ? '' : 'disabled'} placeholder="${l.received && !l.undelivered ? 'Required' : 'Tick Received first'}" autocomplete="off" aria-label="${esc(l.product_name)} batch code"></label>` : ''}</td><td>${esc(l.pack_name)}</td><td class="num rord">${esc(l.ordered)}</td>
+      ${ls.map(([l, i]) => `<tr${l.undelivered ? ' class="nd"' : ''}><td class="rprod">${esc(l.product_name)}${batchLine(o, l) && !l.undelivered ? `<label class="rbatch${l.received && !l.undelivered && !l.batch.trim() ? ' need' : ''}"><span>Batch code</span><input data-bc="${i}" inputmode="numeric" enterkeyhint="done" value="${esc(l.batch)}" ${l.received && !l.undelivered ? '' : 'disabled'} placeholder="${l.received && !l.undelivered ? 'Required' : 'Tick Received first'}" autocomplete="off" aria-label="${esc(l.product_name)} batch code"></label>${recvTemp(l, i)}` : ''}</td><td>${esc(l.pack_name)}</td><td class="num rord">${esc(l.ordered)}</td>
         <td class="rqc"><input class="rq" inputmode="numeric" enterkeyhint="done" data-i="${i}" value="${esc(l.qty)}" ${l.undelivered ? 'disabled' : ''} aria-label="${esc(l.product_name)} received"></td>
         <td class="pick"><input type="checkbox" data-rc="${i}" ${l.received ? 'checked' : ''} aria-label="${esc(l.product_name)} received"></td>
         <td class="pick"><input type="checkbox" data-nd="${i}" ${l.undelivered ? 'checked' : ''} aria-label="${esc(l.product_name)} not delivered"></td></tr>`).join('')}
@@ -581,9 +590,14 @@ function wireRecvOrder() {
   sizeRecvScroll();
   document.querySelectorAll('input.rq').forEach(inp => inp.oninput = () => { const v = inp.value.replace(/[^\d]/g, ''); if (v !== inp.value) inp.value = v; receipt.lines[inp.dataset.i].qty = v === '' ? 0 : +v; });
   // Return closes the number pad; tapping a received quantity selects it so typing replaces it.
-  document.querySelectorAll('input.rq, input[data-bc]').forEach(inp => inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } }));
+  document.querySelectorAll('input.rq, input[data-bc], input[data-tc]').forEach(inp => inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); inp.blur(); } }));
   document.querySelectorAll('input.rq').forEach(inp => { inp.onfocus = () => setTimeout(() => inp.select(), 0); inp.onmouseup = e => e.preventDefault(); });
   document.querySelectorAll('input[data-bc]').forEach(inp => inp.oninput = () => { receipt.lines[inp.dataset.bc].batch = inp.value; inp.parentElement.classList.toggle('need', !inp.value.trim()); });
+  document.querySelectorAll('input[data-tc]').forEach(inp => inp.oninput = () => { receipt.lines[inp.dataset.tc].temp = inp.value; inp.closest('.rtemp').classList.toggle('need', !tempOk(inp.value)); });
+  document.querySelectorAll('button[data-ts]').forEach(b => b.onclick = () => {
+    const inp = $(`input[data-tc="${b.dataset.ts}"]`), v = tempText(inp.value);
+    inp.value = v.startsWith('-') ? v.slice(1) : '-' + v; inp.dispatchEvent(new Event('input')); inp.focus();
+  });
   document.querySelectorAll('input[data-nd]').forEach(cb => cb.onchange = () => { const l = receipt.lines[cb.dataset.nd]; l.undelivered = cb.checked; if (cb.checked) l.received = false; render(); });
   document.querySelectorAll('input[data-rc]').forEach(cb => cb.onchange = () => { const l = receipt.lines[cb.dataset.rc]; l.received = cb.checked; if (cb.checked) l.undelivered = false; render(); });
 }
@@ -591,8 +605,10 @@ async function saveReceipt(btn) {
   const o = S.orders.find(x => x.id === receipt.id);
   const gap = receipt.lines.findIndex(l => batchLine(o, l) && l.received && !l.undelivered && !l.batch.trim());
   if (gap >= 0) { const inp = $(`input[data-bc="${gap}"]`); inp?.focus(); inp?.scrollIntoView({ block: 'center' }); return toast(`Enter the batch code for ${receipt.lines[gap].product_name} before saving.`); }
+  const tgap = receipt.lines.findIndex(l => batchLine(o, l) && l.received && !l.undelivered && !tempOk(l.temp));
+  if (tgap >= 0) { const inp = $(`input[data-tc="${tgap}"]`); inp?.focus(); inp?.scrollIntoView({ block: 'center' }); return toast(`Enter the temperature for ${receipt.lines[tgap].product_name} in °C (like 4, 3.5 or -18) before saving.`); }
   btn.disabled = true;
-  const items = receipt.lines.map(l => ({ pack_id: l.pack_id, qty: l.qty, undelivered: l.undelivered || !(l.qty > 0), received: l.received && !l.undelivered && l.qty > 0, batch: l.batch.trim() }));
+  const items = receipt.lines.map(l => ({ pack_id: l.pack_id, qty: l.qty, undelivered: l.undelivered || !(l.qty > 0), received: l.received && !l.undelivered && l.qty > 0, batch: l.batch.trim(), temp: batchLine(o, l) ? tempText(l.temp) : '' }));
   const { error } = await sb.rpc('save_receipt', { order_id: receipt.id, items });
   btn.disabled = false;
   if (error) return toast(friendly(error));
@@ -1607,9 +1623,9 @@ function viewBatch() {
   const heads = {}; bs.forEach(b => heads[col(b)] = esc(b.product_name) + (packs[b.product_name].size > 1 ? `<span class="bpack">${esc(b.pack_name)}</span>` : ''));
   const cols = [...new Set(bs.map(col))].sort((a, b) => a.localeCompare(b));
   const grid = {}; // day -> column -> codes
-  bs.forEach(b => { const day = new Date(b.entered_at).toLocaleDateString('en-CA', { timeZone: 'Australia/Sydney' }); const cell = ((grid[day] ||= {})[col(b)] ||= []); if (!cell.includes(b.code)) cell.push(b.code); });
+  bs.forEach(b => { const day = new Date(b.entered_at).toLocaleDateString('en-CA', { timeZone: 'Australia/Sydney' }); const cell = ((grid[day] ||= {})[col(b)] ||= []); const v = b.temperature != null ? `${b.code} · ${fmtTemp(b.temperature)}` : b.code; if (!cell.includes(v)) cell.push(v); });
   const days = Object.keys(grid).sort().reverse();
-  return `<h1>Batch Code</h1><p class="sub">Batch codes entered when Conventional orders for No customer are received, by the day they were entered (newest first). Products that need one are ticked Batch Code in Products.</p>
+  return `<h1>Batch Code</h1><p class="sub">Batch codes, with the temperature checked on arrival, entered when Conventional orders for No customer are received, by the day they were entered (newest first). Products that need one are ticked Batch Code in Products.</p>
     ${bs.length ? `<div class="tablewrap batchwrap"><table class="batchgrid"><thead><tr><th>Date</th>${cols.map(c => `<th>${heads[c]}</th>`).join('')}</tr></thead><tbody>${days.map(d =>
       `<tr><th scope="row">${esc(fmtDate(d))}</th>${cols.map(c => `<td class="mono">${(grid[d][c] || []).map(esc).join('<br>')}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
       : `<div class="card empty">No batch codes ${batchAll ? 'yet' : 'in the last 90 days'}. They appear here once a Receiver saves a Conventional, No customer order with Batch Code products ticked Received.</div>`}
@@ -2480,7 +2496,7 @@ function packRow(k = {}) {
   const key = k.id || 'new-' + Math.random().toString(36).slice(2, 8);
   return `<div class="packrow withref" data-row="${esc(key)}"><input name="psid" type="number" min="1" step="1" placeholder="SID" aria-label="SID" value="${esc(k.sid ?? '')}" oninput="this.dataset.typed=1">
     <input name="pref" placeholder="Ref" aria-label="Ref" value="${esc(k.ref ?? '')}">
-    <label class="pbatch" title="Receivers must enter a batch code for this on Conventional, No customer orders"><input type="checkbox" ${k.batch_code ? 'checked' : ''} onchange="this.nextElementSibling.value=this.checked?'1':'0'"><input type="hidden" name="pbatch" value="${k.batch_code ? '1' : '0'}">Batch</label>
+    <label class="pbatch" title="Receivers must enter a batch code and temperature for this on Conventional, No customer orders"><input type="checkbox" ${k.batch_code ? 'checked' : ''} onchange="this.nextElementSibling.value=this.checked?'1':'0'"><input type="hidden" name="pbatch" value="${k.batch_code ? '1' : '0'}">Batch</label>
     <label class="pbatch" title="Promo product"><input type="checkbox" ${k.promo ? 'checked' : ''} onchange="this.nextElementSibling.value=this.checked?'1':'0'"><input type="hidden" name="ppromo" value="${k.promo ? '1' : '0'}">Promo</label>
     <input name="pname" placeholder="Pack type, e.g. BOX of 10 BUNCHES" aria-label="Pack type" value="${esc(k.name ?? '')}">
     <input name="pouter" type="number" min="1" step="1" aria-label="Outer multiple" title="Outer multiple" value="${esc(k.outer_multiple ?? 1)}">

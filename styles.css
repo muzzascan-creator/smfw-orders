@@ -324,6 +324,10 @@ dialog:has(.packrow.withref){width:min(960px,calc(100vw - 32px))}
 .rbatch input{width:170px;max-width:100%;font-size:16px;padding:6px 8px}
 .rbatch.need input{border:2px solid var(--danger);background:color-mix(in srgb,var(--danger) 10%,var(--surface))}
 .rbatch.need{color:var(--danger)}
+.rtempin{display:inline-flex;align-items:center;gap:6px}
+.rtemp input{width:90px}
+.rtempin b{font-weight:600}
+.rsign{min-width:40px;padding:6px 8px;font-size:16px}
 .batchwrap{overflow-x:auto}
 .batchgrid th,.batchgrid td{white-space:nowrap;vertical-align:top}
 .batchgrid thead th{white-space:normal;vertical-align:bottom;min-width:80px;max-width:120px;line-height:1.3}
