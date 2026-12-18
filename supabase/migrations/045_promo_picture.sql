@@ -33,6 +33,8 @@ grant select, insert, update, delete on public.promo_pictures to authenticated;
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values ('promos', 'promos', true, 5242880, array['image/jpeg', 'image/png', 'image/webp'])
 on conflict (id) do update set public = true, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
+drop policy if exists promos_admin_select on storage.objects;
+create policy promos_admin_select on storage.objects for select to authenticated using (bucket_id = 'promos' and public.is_admin());
 drop policy if exists promos_admin_insert on storage.objects;
 create policy promos_admin_insert on storage.objects for insert to authenticated with check (bucket_id = 'promos' and public.is_admin());
 drop policy if exists promos_admin_update on storage.objects;
