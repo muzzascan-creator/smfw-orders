@@ -93,9 +93,9 @@ const isAdmin = () => ['admin', 'manager'].includes(profile?.role) && profile?.a
 const isManager = () => profile?.role === 'manager' && profile?.approved;
 // Only Admin logins create upload CSV files (by hand or with Auto CSV); Managers see the CSV status only.
 const canCsv = () => isAdmin() && !isManager();
-const ADMIN_ONLY = ['suppliers', 'emails', 'users', 'sms', 'cutoffs', 'settings', 'recv'];
+const ADMIN_ONLY = ['suppliers', 'emails', 'users', 'sms', 'cutoffs', 'settings', 'promopic', 'recv'];
 // The Administration tab holds Emails, Logins, SMS and Cut-offs; it opens on whichever was used last.
-const ADMIN_TABS = [['customers', 'Customers'], ['products', 'Products'], ['suppliers', 'Suppliers'], ['emails', 'Emails'], ['users', 'Logins'], ['sms', 'SMS'], ['cutoffs', 'Cut-offs'], ['pomatch', 'PO Matching'], ['sptiles', 'Speed Screen'], ['settings', 'Settings']];
+const ADMIN_TABS = [['customers', 'Customers'], ['products', 'Products'], ['suppliers', 'Suppliers'], ['emails', 'Emails'], ['users', 'Logins'], ['sms', 'SMS'], ['cutoffs', 'Cut-offs'], ['pomatch', 'PO Matching'], ['sptiles', 'Speed Screen'], ['promopic', 'Promo Picture'], ['settings', 'Settings']];
 // The top bar's height, so sticky bits (the Administration switch) sit just under it.
 new ResizeObserver(() => document.documentElement.style.setProperty('--hdr', $('#top').offsetHeight + 'px')).observe(document.getElementById('top'));
 let adminTab = 'customers';
@@ -350,7 +350,7 @@ async function enter() {
     if ($('#dlg').open) $('#dlg').close();
     Object.assign(S, { customers: [], suppliers: [], products: [], orders: [], profiles: [], emails: [], links: [], sections: [], cutRules: [], cutSettings: [], favs: [], batches: [], settings: {} });
     draft = null; receipt = null; ordersMark = 0; S.poMatch = null; older.clear(); noDirect = false; batchAll = false; olderMine = false; search = ''; custSearch = ''; userSearch = ''; listFilter = 'pending'; groupFilter = 'all'; adminTab = 'customers'; picked.clear(); upPicked.clear();
-    clearInterval(deviceTimer); deviceTimer = null; clearInterval(autoRefresh); autoRefresh = null; profile = null; view = null; smsCfg = null; $('#top').hidden = true; if (ordersChannel) { sb.removeChannel(ordersChannel); ordersChannel = null; } renderAuth(); return; }
+    clearInterval(deviceTimer); deviceTimer = null; clearInterval(autoRefresh); autoRefresh = null; profile = null; view = null; smsCfg = null; S.promoPics = null; $('#top').hidden = true; if (ordersChannel) { sb.removeChannel(ordersChannel); ordersChannel = null; } renderAuth(); return; }
   if (authMode === 'newpass') return renderAuth();
   if (!(await stillMyDevice())) return;
   authMsg = '';
@@ -374,6 +374,7 @@ async function enter() {
   clearInterval(autoRefresh); autoRefresh = setInterval(() => { if (document.hidden || !profile) return; if (isAdmin() || isReceiver()) refreshInBackground(++ticks % 10 === 0); else if (isSpeed()) refreshInBackground(++ticks % 2 === 0); checkVersion(); }, 30000);
   if (!view) view = homeView();
   render();
+  if (!isAdmin() && !isReceiver() && !isSpeed()) showPromoIfDue();
 }
 $('#signout').addEventListener('click', () => sb.auth.signOut());
 
@@ -486,7 +487,7 @@ function render() {
   // A customer looking at an order they can't change uses Close to leave it; the tabs wait until then.
   const locked = !isAdmin() && !isReceiver() && view === 'entry' && !!draft?.id && !canEditDraft();
   nav.innerHTML = navItems().map(([v, label]) => `<button data-v="${v}" ${locked ? 'disabled title="Press Close to leave this order"' : ''} aria-current="${(v === view || v === 'recv' && view === 'recvorder' || v === 'admin' && adminTabs().some(([t]) => t === view)) && !(v === 'entry' && draft?.id) ? 'page' : 'false'}">${label}${v === 'inbox' ? `<span class="badge" ${inboxCount() ? '' : 'hidden'}>${inboxCount()}</span>` : ''}</button>`).join('');
-  const views = { pomatch: viewPoMatch, recv: viewRecv, recvorder: viewRecvOrder, inbox: viewInbox, orders: viewOrders, speed: viewSpeed, mine: viewMine, entry: viewEntry, customers: viewCustomers, products: viewProducts, batch: viewBatch, suppliers: viewSuppliers, emails: viewEmails, users: viewUsers, sms: viewSms, cutoffs: viewCutoffs, settings: viewSettings, sptiles: viewSpTiles };
+  const views = { pomatch: viewPoMatch, recv: viewRecv, recvorder: viewRecvOrder, inbox: viewInbox, orders: viewOrders, speed: viewSpeed, mine: viewMine, entry: viewEntry, customers: viewCustomers, products: viewProducts, batch: viewBatch, suppliers: viewSuppliers, emails: viewEmails, users: viewUsers, sms: viewSms, cutoffs: viewCutoffs, settings: viewSettings, sptiles: viewSpTiles, promopic: viewPromoPics };
   const allowed = SPEED_PAGE || isSpeed() ? ['speed'] : isManager() ? Object.keys(views).filter(v => !ADMIN_ONLY.includes(v) && !v.startsWith('recv')) : isAdmin() ? null : isReceiver() ? ['recv', 'recvorder'] : ['mine', 'entry'];
   // The Receiver screens are for Receivers, and for an Admin through the Receiver tab (not Managers).
   if (!views[view] || ['recv', 'recvorder'].includes(view) && !isReceiver() && !(isAdmin() && !isManager()) || (allowed && !allowed.includes(view))) view = homeView();
@@ -1649,6 +1650,102 @@ async function savePromoRefs(btn) {
   btn.disabled = false;
   if (error) return toast(friendly(error));
   S.settings = { ...S.settings, promo_hide_refs: v }; $('#promo-refs').value = v; toast('Promo Stock Refs saved.', true);
+}
+// ---------- Promo Picture (migration 045) ----------
+// An Admin uploads a picture under Administration › Promo Picture. Customers see it full screen when they open the
+// app, once a day per promo, then press Continue to order. Each promo has who sees it, a first and last day and an
+// On/Off switch. Pictures live in the public Storage bucket "promos"; until 045 is run the page says so and customers
+// see nothing new.
+const PROMO_AUD = [['all', 'All customers'], ['Organic', 'Organic customers'], ['Conventional', 'Conventional customers'], ['promo', 'Customers ticked Promo']];
+const promoAudText = a => (PROMO_AUD.find(x => x[0] === a) || PROMO_AUD[0])[1];
+const promoUrl = path => sb.storage.from('promos').getPublicUrl(path).data.publicUrl;
+const promoRunning = p => p.active && today() >= p.starts_on && today() <= p.ends_on;
+// Which customers a promo is for: a login that orders for several customers sees it if any of them fits.
+const promoFits = (p, custs) => p.audience === 'all' || (p.audience === 'promo' ? custs.some(c => c.promo) : custs.some(c => custAllows(c, p.audience)));
+async function loadPromoPics() {
+  const { data, error } = await sb.from('promo_pictures').select('*').order('starts_on', { ascending: false }).order('created_at', { ascending: false });
+  S.promoPics = error ? { error: /promo_pictures/.test(error.message || '') ? 'Run migration 045 in Supabase first (SQL Editor), then open this page again.' : friendly(error) } : data || [];
+  if (view === 'promopic') render();
+}
+function viewPromoPics() {
+  const head = `<h1>Promo Picture</h1><p class="sub">Customers see the picture full screen when they open the app, once a day, then press <b>Continue to order</b>. If more than one promo fits a customer, they see the newest.</p>`;
+  if (!S.promoPics) { loadPromoPics(); return head + '<div class="card empty">Loading…</div>'; }
+  if (S.promoPics.error) return head + `<div class="card banner">${esc(S.promoPics.error)}</div>`;
+  const ps = S.promoPics;
+  const state = p => !p.active ? '<span class="pill">Off</span>' : promoRunning(p) ? '<span class="pill promo">Showing now</span>' : p.starts_on > today() ? '<span class="pill">Starts later</span>' : '<span class="pill">Finished</span>';
+  return head + `<div class="row" style="margin:0 0 12px"><button class="primary" onclick="editPromoPic()">New promo</button></div>
+    ${ps.length ? `<div class="promolist">${ps.map(p => `<div class="card promocard"><img src="${esc(promoUrl(p.image_path))}" alt="" loading="lazy">
+      <div class="promoinfo"><div class="row" style="gap:6px;flex-wrap:wrap">${state(p)}<span class="pill">${esc(promoAudText(p.audience))}</span></div>
+        ${p.headline ? `<b>${esc(p.headline)}</b>` : '<span class="muted">No headline</span>'}
+        <span class="muted" style="font-size:13px">${esc(fmtDate(p.starts_on))} to ${esc(fmtDate(p.ends_on))}</span>
+        <div class="row" style="gap:6px;margin-top:auto"><button class="ghost" onclick="previewPromoPic('${p.id}')">Preview</button><button class="ghost" onclick="editPromoPic('${p.id}')">Edit</button></div></div></div>`).join('')}</div>`
+      : '<div class="card empty">No promos yet. Press <b>New promo</b> to upload a picture.</div>'}`;
+}
+// Phone photos can be several MB; the picture is shrunk to at most 1600 px on its longest side and saved as JPEG,
+// so it opens quickly on a customer's phone.
+async function shrinkPicture(file) {
+  const img = await createImageBitmap(file);
+  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
+  const cv = document.createElement('canvas'); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+  const cx = cv.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height); cx.drawImage(img, 0, 0, cv.width, cv.height);
+  return new Promise(res => cv.toBlob(res, 'image/jpeg', 0.85));
+}
+function editPromoPic(id) {
+  const p = id ? S.promoPics.find(x => x.id === id) : { audience: 'all', active: true, starts_on: today(), ends_on: shiftDate(today(), 7) };
+  openDialog(id ? 'Edit promo' : 'New promo',
+    `<label class="f">Picture${id ? ' (leave empty to keep the current one)' : ''}<input name="pic" type="file" accept="image/jpeg,image/png,image/webp" ${id ? '' : 'required'} onchange="promoPick(this)"></label>
+     <img id="promo-prev" class="promoprev" alt="" ${id ? `src="${esc(promoUrl(p.image_path))}"` : 'hidden'}>
+     ${fld('headline', 'Headline (optional)', p.headline, 'text', 'maxlength="80" placeholder="e.g. This week only: 10% off Baby Spinach"')}
+     <label class="f">Message under the picture (optional)<textarea name="message" maxlength="300">${esc(p.message)}</textarea></label>
+     <label class="f">Who sees it<select name="audience">${PROMO_AUD.map(([v, l]) => `<option value="${v}" ${p.audience === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+     <div class="grid g2">${fld('starts_on', 'First day', p.starts_on, 'date', 'required')}${fld('ends_on', 'Last day', p.ends_on, 'date', 'required')}</div>
+     <label class="chk"><input type="checkbox" name="active" value="1" ${p.active ? 'checked' : ''}> On (customers see it between the first and last day)</label>`,
+    async f => {
+      const row = { headline: f.get('headline').trim() || null, message: f.get('message').trim() || null, audience: f.get('audience'), starts_on: f.get('starts_on'), ends_on: f.get('ends_on'), active: f.get('active') === '1', updated_at: new Date().toISOString() };
+      if (row.ends_on < row.starts_on) { toast('The last day can’t be before the first day.'); return false; }
+      const file = f.get('pic');
+      if (file && file.size) {
+        let blob; try { blob = await shrinkPicture(file); } catch (e) { toast('That file couldn’t be opened as a picture. Use a JPEG or PNG.'); return false; }
+        const path = `${crypto.randomUUID()}.jpg`;
+        const { error } = await sb.storage.from('promos').upload(path, blob, { contentType: 'image/jpeg', cacheControl: '31536000' });
+        if (error) { toast(friendly(error)); return false; }
+        row.image_path = path;
+      }
+      const ok = await run(id ? sb.from('promo_pictures').update(row).eq('id', id) : sb.from('promo_pictures').insert(row), 'Promo saved');
+      if (ok && id && row.image_path && p.image_path) sb.storage.from('promos').remove([p.image_path]); // the old picture
+      if (ok) S.promoPics = null;
+      return ok;
+    },
+    id ? async () => {
+      const ok = await run(sb.from('promo_pictures').delete().eq('id', id), 'Promo deleted');
+      if (ok) { sb.storage.from('promos').remove([p.image_path]); S.promoPics = null; }
+      return ok;
+    } : null);
+}
+function promoPick(inp) { const f = inp.files[0], im = $('#promo-prev'); if (!f) return; im.src = URL.createObjectURL(f); im.hidden = false; }
+// The full-screen promo a customer sees. Admins see the same screen with Preview (nothing is recorded).
+function showPromo(p, preview) {
+  const dlg = $('#dlg');
+  dlg.innerHTML = `<div class="promoshow"><button type="button" class="promoclose" aria-label="Close" id="pclose">×</button>
+    <img src="${esc(promoUrl(p.image_path))}" alt="${esc(p.headline || 'Promotion')}">
+    ${p.headline || p.message ? `<div class="promotext">${p.headline ? `<h2>${esc(p.headline)}</h2>` : ''}${p.message ? `<p>${esc(p.message).replace(/\n/g, '<br>')}</p>` : ''}</div>` : ''}
+    <button type="button" class="primary promogo" id="pgo">${preview ? 'Continue to order (preview)' : 'Continue to order'}</button></div>`;
+  dlg.classList.add('promodlg'); dlg.addEventListener('close', () => dlg.classList.remove('promodlg'), { once: true });
+  dlg.querySelector('#pclose').onclick = () => dlg.close();
+  dlg.querySelector('#pgo').onclick = () => { dlg.close(); if (!preview) go('entry'); };
+  dlg.showModal();
+  dlg.querySelector('#pgo').focus(); // not the × in the corner
+}
+function previewPromoPic(id) { const p = S.promoPics.find(x => x.id === id); if (p) showPromo(p, true); }
+// On opening the app: the newest running promo for this login's customers, if it hasn't been shown today on this device.
+async function showPromoIfDue() {
+  const { data, error } = await sb.from('promo_pictures').select('*').order('starts_on', { ascending: false }).order('created_at', { ascending: false });
+  if (error || !data?.length || $('#dlg').open || view !== homeView()) return;
+  const p = data.find(x => promoRunning(x) && promoFits(x, S.customers));
+  if (!p) return;
+  const key = 'promoSeen:' + p.id;
+  try { if (localStorage.getItem(key) === today()) return; localStorage.setItem(key, today()); } catch (e) {}
+  showPromo(p, false);
 }
 function hSample(tpl) {
   const f = S.orders.find(x => x.customer_id && x.required_date) || { number: 13, required_date: '2026-10-15', special_order: false };
