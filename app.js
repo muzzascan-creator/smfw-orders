@@ -1617,10 +1617,16 @@ const TIMES = Array.from({ length: 48 }, (_, i) => `${String(Math.floor(i / 2)).
 // one column per product, the batch code(s) where they meet.
 function viewBatch() {
   const bs = (S.batches || []).slice().sort((a, b) => (a.entered_at || '').localeCompare(b.entered_at || ''));
-  const packs = {}; bs.forEach(b => (packs[b.product_name] ||= new Set()).add(b.pack_name));
-  const col = b => packs[b.product_name].size > 1 ? `${b.product_name} (${b.pack_name})` : b.product_name;
+  // Names come from Products as they are now, so a product renamed since (e.g. "Wild roquette" to "Wild Roquette")
+  // stays in one column; names that differ only in capitals or spaces are treated as the same product too.
+  const pn = b => { const k = packOf(b.pack_id); return (k ? k.p.name : b.product_name || '').trim(); };
+  const kn = b => { const k = packOf(b.pack_id); return (k ? k.k.name : b.pack_name || '').trim(); };
+  const norm = x => x.toLowerCase().replace(/\s+/g, ' ');
+  const packs = {}; bs.forEach(b => (packs[norm(pn(b))] ||= new Set()).add(norm(kn(b))));
+  const multi = b => packs[norm(pn(b))].size > 1;
+  const col = b => multi(b) ? `${norm(pn(b))} (${norm(kn(b))})` : norm(pn(b));
   // Headings stack the product name over its pack, so each column only needs to be as wide as its codes.
-  const heads = {}; bs.forEach(b => heads[col(b)] = esc(b.product_name) + (packs[b.product_name].size > 1 ? `<span class="bpack">${esc(b.pack_name)}</span>` : ''));
+  const heads = {}; bs.forEach(b => heads[col(b)] = esc(pn(b)) + (multi(b) ? `<span class="bpack">${esc(kn(b))}</span>` : ''));
   const cols = [...new Set(bs.map(col))].sort((a, b) => a.localeCompare(b));
   const grid = {}; // day -> column -> codes
   bs.forEach(b => { const day = new Date(b.entered_at).toLocaleDateString('en-CA', { timeZone: 'Australia/Sydney' }); const cell = ((grid[day] ||= {})[col(b)] ||= []); const v = b.temperature != null ? `${b.code} · ${fmtTemp(b.temperature)}` : b.code; if (!cell.includes(v)) cell.push(v); });
